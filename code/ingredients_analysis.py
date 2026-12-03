@@ -172,22 +172,82 @@ def network(df, out_dir):
                   "FPro_ortanca": [ing_tab.FPro_ortanca.get(v, np.nan) for v in G]}).to_csv(
         os.path.join(out_dir, "malzeme_agi_dugumler.csv"), index=False)
 
-    H = G.subgraph(max(nx.connected_components(G), key=len)) if G.number_of_nodes() else G
-    pos = nx.spring_layout(H, weight="weight", seed=42, k=2.8 / np.sqrt(max(H.number_of_nodes(), 1)), iterations=300)
-    fig, ax = plt.subplots(figsize=(7.2, 6.4))
-    nx.draw_networkx_edges(H, pos, ax=ax, width=0.25, edge_color="#c9c9c9", alpha=0.6)
-    vals = np.array([ing_tab.FPro_ortanca.get(v, overall) for v in H])
-    sizes = np.array([freq["en:" + v] for v in H], dtype=float)
-    sc = ax.scatter([pos[v][0] for v in H], [pos[v][1] for v in H], s=5 + 150 * sizes / sizes.max(), c=vals, cmap=SEQ,
-                    vmin=0, vmax=1, edgecolor="white", linewidth=0.4, zorder=3)
+    nodes = pd.DataFrame({"malzeme": list(G), "urun": [freq["en:" + v] for v in G],
+                          "topluluk": [node_comm[v] + 1 for v in G],
+                          "FPro_ortanca": [ing_tab.FPro_ortanca.get(v, overall) for v in G]})
+    draw_network(nodes, nx.to_pandas_edgelist(G), ctab.FPro_ortanca.to_dict(), os.path.join(out_dir, "figures"))
+
+
+def draw_network(nodes, edges, comm_fpro, fig_dir):
+    """Topluluklar ayri kumeler halinde; dugum rengi o malzemeyi iceren urunlerin FPro ortancasi."""
+    G = nx.from_pandas_edgelist(edges, "source", "target", edge_attr=["weight"])
+    nodes = nodes[nodes.malzeme.isin(G)].set_index("malzeme")
+    comm = nodes.topluluk.to_dict()
+    sizes_by_comm = nodes.groupby("topluluk").size().sort_values(ascending=False)
+
+    M = nx.Graph()
+    M.add_nodes_from(sizes_by_comm.index)
+    for u, v in G.edges():
+        if comm[u] != comm[v]:
+            w = M.get_edge_data(comm[u], comm[v], {"weight": 0})["weight"]
+            M.add_edge(comm[u], comm[v], weight=w + 1)
+    # topluluk merkezleri bir cember uzerinde; komsu yerlesim, aralarinda en cok kenar olanlar yan yana gelecek sekilde
+    ring = [sizes_by_comm.index[0]]
+    left = set(sizes_by_comm.index[1:])
+    while left:
+        nxt = max(left, key=lambda c: (M.get_edge_data(ring[-1], c, {"weight": 0})["weight"], sizes_by_comm[c]))
+        ring.append(nxt); left.remove(nxt)
+    angle = {c: 2 * np.pi * i / len(ring) + np.pi / 2 for i, c in enumerate(ring)}
+    pos, radius, center = {}, {}, {}
+    for c, n_c in sizes_by_comm.items():
+        sub = G.subgraph([v for v in G if comm[v] == c])
+        inner = nx.kamada_kawai_layout(sub, weight=None) if n_c > 2 else nx.circular_layout(sub)
+        span = max(np.abs(np.array(list(inner.values()))).max(), 1e-9)
+        inner = {v: xy / span for v, xy in inner.items()}
+        radius[c] = 0.18 + 0.36 * np.sqrt(n_c / sizes_by_comm.max())
+        center[c] = 1.35 * np.array([np.cos(angle[c]), np.sin(angle[c])])
+        for v, xy in inner.items():
+            pos[v] = center[c] + radius[c] * xy
+
+    fig, ax = plt.subplots(figsize=(7.2, 7.4))
+    inside = [(u, v) for u, v in G.edges() if comm[u] == comm[v]]
+    across = [(u, v) for u, v in G.edges() if comm[u] != comm[v]]
+    nx.draw_networkx_edges(G, pos, edgelist=across, ax=ax, width=0.2, edge_color="#d9d9d9", alpha=0.45)
+    nx.draw_networkx_edges(G, pos, edgelist=inside, ax=ax, width=0.3, edge_color="#b5b5b5", alpha=0.7)
+    order = list(G)
+    vmin = np.floor(nodes.FPro_ortanca.min() * 10) / 10
+    sc = ax.scatter([pos[v][0] for v in order], [pos[v][1] for v in order],
+                    s=6 + 130 * nodes.urun.reindex(order).values / nodes.urun.max(),
+                    c=nodes.FPro_ortanca.reindex(order).values, cmap=SEQ, vmin=vmin, vmax=1,
+                    edgecolor="white", linewidth=0.4, zorder=3)
+    ax.set_axis_off(); ax.margins(0.14); ax.set_aspect("equal")
+    fig.canvas.draw()
+    renderer = fig.canvas.get_renderer()
     halo = [pe.withStroke(linewidth=1.6, foreground="white")]
-    for v in sorted(H, key=lambda v: -freq["en:" + v])[:28]:
-        ax.text(pos[v][0], pos[v][1], "  " + pretty(v), fontsize=5.8, va="center", ha="left", color=INK, zorder=5,
-                path_effects=halo)
-    ax.set_axis_off()
-    cb = fig.colorbar(sc, ax=ax, fraction=0.03, pad=0.01, shrink=0.6)
+    placed = []
+    for c in sizes_by_comm.index:
+        out = center[c] / np.linalg.norm(center[c])
+        xy = center[c] + out * (radius[c] + 0.12)
+        label = f"C{c}" + (f"  ·  median FPro {comm_fpro[c]:.2f}" if c in comm_fpro and not pd.isna(comm_fpro[c]) else "")
+        ha = "center" if abs(out[0]) < 0.5 else ("left" if out[0] > 0 else "right")
+        t = ax.text(xy[0], xy[1], label, ha=ha, va="center", fontsize=6.8, color=MUTED, fontweight="bold",
+                    zorder=6, path_effects=halo)
+        placed.append(t.get_window_extent(renderer).expanded(1.05, 1.2))
+    picks = [v for c in sizes_by_comm.index for v in nodes[nodes.topluluk == c].urun.nlargest(5).index]
+    for v in sorted(picks, key=lambda v: -nodes.urun[v]):
+        for dx, dy, ha, va in [(4, 0, "left", "center"), (-4, 0, "right", "center"), (0, 5, "center", "bottom"), (0, -5, "center", "top")]:
+            t = ax.annotate(pretty(v), pos[v], xytext=(dx, dy), textcoords="offset points", ha=ha, va=va,
+                            fontsize=5.8, color=INK, zorder=5, path_effects=halo)
+            box = t.get_window_extent(renderer).expanded(1.05, 1.15)
+            if any(box.overlaps(b) for b in placed):
+                t.remove()
+                continue
+            placed.append(box)
+            break
+    cb = fig.colorbar(sc, ax=ax, orientation="horizontal", fraction=0.03, pad=0.0, shrink=0.4)
     cb.set_label("Median FPro of products containing the ingredient", fontsize=7.5); cb.outline.set_visible(False)
-    save(fig, os.path.join(out_dir, "figures"), "Fig6_ingredient_network")
+    cb.ax.tick_params(labelsize=7)
+    save(fig, fig_dir, "Fig6_ingredient_network")
 
 
 def simple_formulation(df, order, out_dir):
