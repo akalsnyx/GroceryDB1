@@ -32,6 +32,11 @@ NUTRIENTS_MAP = {
 }
 NUTRIENT_COLS = list(NUTRIENTS_MAP.values())
 
+# Turk/AB etiketi: lif zorunlu degil, bu yuzden lifli (7P) ve lifsiz (6P) iki panel
+P6 = ["Protein", "Total Fat", "Carbohydrate", "Sugars, total", "Sodium", "Fatty acids, total saturated"]
+P7 = P6 + ["Fiber, total dietary"]
+PANELS = {"12P": NUTRIENT_COLS, "7P": P7, "6P": P6}
+
 
 def fetch_turkey_products(cache_file="off_turkey_raw.parquet"):
     if os.path.exists(cache_file):
@@ -68,7 +73,7 @@ def _lang_text(items):
     return by_lang.get("tr") or by_lang.get("main") or next(iter(by_lang.values()), "")
 
 
-def build_nutrient_df(raw_df, min_nutrients=10):
+def build_nutrient_df(raw_df):
     rows = []
     for row in raw_df.itertuples(index=False):
         rec = {
@@ -80,6 +85,7 @@ def build_nutrient_df(raw_df, min_nutrients=10):
             "ingredients": _lang_text(row.ingredients_text),
             "OFF_nova_group": row.nova_group,
             "energy_kcal": np.nan,
+            "salt": np.nan,
         }
         rec.update({c: np.nan for c in NUTRIENT_COLS})
         for n in _seq(row.nutriments):
@@ -89,19 +95,23 @@ def build_nutrient_df(raw_df, min_nutrients=10):
                 rec[NUTRIENTS_MAP[n["name"]]] = n["100g"]
             elif n["name"] == "energy-kcal":
                 rec["energy_kcal"] = n["100g"]
+            elif n["name"] == "salt":
+                rec["salt"] = n["100g"]
         rows.append(rec)
 
     df = pd.DataFrame(rows)
-    df[NUTRIENT_COLS] = df[NUTRIENT_COLS].apply(pd.to_numeric, errors="coerce")
-    df["OFF_nova_group"] = pd.to_numeric(df["OFF_nova_group"], errors="coerce")
+    num = NUTRIENT_COLS + ["salt", "energy_kcal", "OFF_nova_group"]
+    df[num] = df[num].apply(pd.to_numeric, errors="coerce")
     # negatif ya da 100 g'i asan degerler veri girisi hatasidir
-    df[NUTRIENT_COLS] = df[NUTRIENT_COLS].where((df[NUTRIENT_COLS] >= 0) & (df[NUTRIENT_COLS] <= 100))
+    g = NUTRIENT_COLS + ["salt"]
+    df[g] = df[g].where((df[g] >= 0) & (df[g] <= 100))
+    df["Sodium"] = df["Sodium"].fillna(df["salt"] / 2.5)
     df["n_nutrients"] = df[NUTRIENT_COLS].notna().sum(axis=1)
-    out = df[df["n_nutrients"] >= min_nutrients].copy()
-    print(f"Toplam urun: {len(df)} | >={min_nutrients} besin degeri olan: {len(out)}")
-    print("Besin sayisi dagilimi:")
-    print(df["n_nutrients"].value_counts().sort_index().to_string())
-    return out
+
+    macros = df[["Protein", "Total Fat", "Carbohydrate"]].sum(axis=1, min_count=3)
+    df["implausible"] = (macros > 105) | (df["Sugars, total"] > df["Carbohydrate"] + 1) | (
+        df["Fatty acids, total saturated"] > df["Total Fat"] + 1)
+    return df
 
 
 def log_transform(df, cols, fill_val=-20):
@@ -112,7 +122,7 @@ def log_transform(df, cols, fill_val=-20):
     return out.replace([np.inf, -np.inf], fill_val).fillna(fill_val)
 
 
-def train_fpro_model(training_path=TRAINING_CSV, model_cache="fpro_models.pkl"):
+def train_fpro_model(cols, model_cache, training_path=TRAINING_CSV):
     if os.path.exists(model_cache):
         print(f"Model cache bulundu: {model_cache}")
         with open(model_cache, "rb") as f:
@@ -120,14 +130,14 @@ def train_fpro_model(training_path=TRAINING_CSV, model_cache="fpro_models.pkl"):
 
     train_df = pd.read_csv(training_path)
     # egitim dosyasindaki besin sutunlari zaten ln alinmis (eksikler -20); tekrar log alinmaz
-    X = train_df[NUTRIENT_COLS].values
+    X = train_df[cols].values
     y = train_df["novaclass"].astype(int).values
     X, y = SMOTE(random_state=42).fit_resample(X, y)
 
     models = []
     cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
     for fold, (train_idx, _) in enumerate(cv.split(X, y), 1):
-        print(f"  Fold {fold}/5 egitiliyor...")
+        print(f"  {len(cols)} besin, fold {fold}/5 egitiliyor...")
         clf = RandomForestClassifier(n_estimators=N_TREES, max_features="sqrt", max_depth=260,
                                      random_state=42, n_jobs=-1)
         clf.fit(X[train_idx], y[train_idx])
@@ -138,36 +148,68 @@ def train_fpro_model(training_path=TRAINING_CSV, model_cache="fpro_models.pkl"):
     return models
 
 
-def compute_fpro(product_df, models):
+def compute_fpro(product_df, models, cols):
     """FPro = (1 - p(NOVA1) + p(NOVA4)) / 2, bes katin ortalamasi."""
-    df = product_df.copy()
-    X = log_transform(df, NUTRIENT_COLS).values
+    out = pd.DataFrame(index=product_df.index)
+    X = log_transform(product_df, cols).values
 
     probs = np.stack([m.predict_proba(X) for m in models])  # (kat, urun, sinif)
     classes = list(models[0].classes_)
     p1, p4 = probs[:, :, classes.index(1)], probs[:, :, classes.index(4)]
     fpro = (1 - p1 + p4) / 2
 
-    df["FPro"] = fpro.mean(axis=0)
-    df["FPro_std"] = fpro.std(axis=0, ddof=1)
+    out["FPro"] = fpro.mean(axis=0)
+    out["FPro_std"] = fpro.std(axis=0, ddof=1)
     mean_probs = probs.mean(axis=0)
     for i, c in enumerate(classes):
-        df[f"p_NOVA{c}"] = mean_probs[:, i]
-    df["NOVA_pred"] = np.array(classes)[mean_probs.argmax(axis=1)]
-    return df
+        out[f"p_NOVA{c}"] = mean_probs[:, i]
+    out["NOVA_pred"] = np.array(classes)[mean_probs.argmax(axis=1)]
+    return out
 
 
 if __name__ == "__main__":
     raw = fetch_turkey_products()
-    products = build_nutrient_df(raw)
-    models = train_fpro_model(TRAINING_CSV)
-    results = compute_fpro(products, models)
+    df = build_nutrient_df(raw)
 
-    results.to_csv("TurkishGroceryDB_FPro.csv", index=False)
+    core = df[P6].notna().all(axis=1)
+    df["panel"] = np.where(~core, "", np.where(df["Fiber, total dietary"].notna(), "7P", "6P"))
+    scored = df[core & ~df["implausible"]].copy()
+    print(f"Toplam urun: {len(df)}")
+    print(f"  besin degeri hic olmayan: {(df.n_nutrients == 0).sum()}")
+    print(f"  6 temel besini tam olan: {core.sum()}  (tutarsiz degerli, atilan: {(core & df.implausible).sum()})")
+    print(f"  puanlanan: {len(scored)}  ->  7P: {(scored.panel == '7P').sum()}, 6P: {(scored.panel == '6P').sum()}")
+
+    for panel in ["7P", "6P"]:
+        rows = scored.index[scored.panel == panel]
+        if len(rows):
+            models = train_fpro_model(PANELS[panel], f"fpro_models_{panel}.pkl")
+            res = compute_fpro(scored.loc[rows], models, PANELS[panel])
+            for c in res.columns:
+                scored.loc[rows, c] = res[c]
+
+    # ozgun 12 besinli modelle karsilastirma: en az 10 besini olan urunler
+    rich = scored.index[scored.n_nutrients >= 10]
+    if len(rich):
+        res12 = compute_fpro(scored.loc[rich], train_fpro_model(NUTRIENT_COLS, "fpro_models.pkl"), NUTRIENT_COLS)
+        scored.loc[rich, "FPro_12P"] = res12["FPro"]
+        scored.loc[rich, "NOVA_pred_12P"] = res12["NOVA_pred"]
+
+    scored["NOVA_pred"] = scored["NOVA_pred"].astype(int)
+    scored.drop(columns=["implausible"]).to_csv("TurkishGroceryDB_FPro.csv", index=False)
     print("\nSonuclar -> TurkishGroceryDB_FPro.csv")
     print("\n=== FPro dagilimi ===")
-    print(results["FPro"].describe())
-    print("\n=== Tahmin edilen NOVA sinifi ===")
-    print(results["NOVA_pred"].value_counts().sort_index())
+    print(scored["FPro"].describe().round(3).to_string())
+    print("\n=== Tahmin edilen NOVA sinifi (urun, %) ===")
+    vc = scored["NOVA_pred"].value_counts().sort_index()
+    print(pd.DataFrame({"urun": vc, "%": (100 * vc / len(scored)).round(1)}).to_string())
     print("\n=== Model tahmini x Open Food Facts NOVA etiketi ===")
-    print(pd.crosstab(results["NOVA_pred"], results["OFF_nova_group"], dropna=False))
+    print(pd.crosstab(scored["NOVA_pred"], scored["OFF_nova_group"], dropna=False).to_string())
+    lab = scored.dropna(subset=["OFF_nova_group"])
+    print(f"Etiketli {len(lab)} urunde ayni sinif: %{100 * (lab.NOVA_pred == lab.OFF_nova_group).mean():.1f}")
+    print("OFF etiketine gore FPro ortancasi:", lab.groupby("OFF_nova_group")["FPro"].median().round(3).to_dict())
+    if len(rich):
+        r = scored.loc[rich]
+        print(f"\n=== {len(r)} urunde 7P/6P ile 12P karsilastirmasi ===")
+        print(f"FPro Spearman: {r['FPro'].corr(r['FPro_12P'], method='spearman'):.3f} | "
+              f"ort. mutlak fark: {(r['FPro'] - r['FPro_12P']).abs().mean():.3f} | "
+              f"ayni sinif: %{100 * (r.NOVA_pred == r.NOVA_pred_12P).mean():.1f}")
