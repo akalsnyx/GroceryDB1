@@ -1,116 +1,115 @@
-# Turkish GroceryDB — FPro Pipeline
-# Colab'da çalıştırmak için:
-#   !pip install requests pandas numpy scikit-learn imbalanced-learn tqdm openpyxl
+# Turkish GroceryDB - FPro pipeline (Colab)
+#   !pip install duckdb pandas numpy scikit-learn imbalanced-learn
 
-import requests
-import pandas as pd
+import os
+import pickle
+
+import duckdb
 import numpy as np
-from tqdm import tqdm
+import pandas as pd
+from imblearn.over_sampling import SMOTE
 from sklearn.ensemble import RandomForestClassifier
 from sklearn.model_selection import StratifiedKFold
-from imblearn.over_sampling import SMOTE
-import pickle, os
 
-NUTRIENTS_MAP = {
-    "proteins_100g":              "Protein",
-    "fat_100g":                   "Total Fat",
-    "carbohydrates_100g":         "Carbohydrate",
-    "sugars_100g":                "Sugars, total",
-    "fiber_100g":                 "Fiber, total dietary",
-    "calcium_100g":               "Calcium",
-    "iron_100g":                  "Iron",
-    "sodium_100g":                "Sodium",
-    "vitamin-c_100g":             "Vitamin C",
-    "cholesterol_100g":           "Cholesterol",
-    "saturated-fat_100g":         "Fatty acids, total saturated",
-    "vitamin-a_100g":             "Total Vitamin A",
-}
-
-NUTRIENT_COLS = list(NUTRIENTS_MAP.values())
+OFF_PARQUET = "https://huggingface.co/datasets/openfoodfacts/product-database/resolve/main/food.parquet"
 TRAINING_CSV = "training_data.csv"
+N_TREES = 1800
+
+# Open Food Facts nutriment name -> GroceryDB column (both in g per 100 g)
+NUTRIENTS_MAP = {
+    "proteins": "Protein",
+    "fat": "Total Fat",
+    "carbohydrates": "Carbohydrate",
+    "sugars": "Sugars, total",
+    "fiber": "Fiber, total dietary",
+    "calcium": "Calcium",
+    "iron": "Iron",
+    "sodium": "Sodium",
+    "vitamin-c": "Vitamin C",
+    "cholesterol": "Cholesterol",
+    "saturated-fat": "Fatty acids, total saturated",
+    "vitamin-a": "Total Vitamin A",
+}
+NUTRIENT_COLS = list(NUTRIENTS_MAP.values())
 
 
-def fetch_turkey_products(max_pages=50, page_size=100, cache_file="off_turkey_raw.csv"):
+def fetch_turkey_products(cache_file="off_turkey_raw.parquet"):
     if os.path.exists(cache_file):
-        df = pd.read_csv(cache_file, low_memory=False)
+        df = pd.read_parquet(cache_file)
         if len(df) > 0:
-            print(f"Cache bulundu: {cache_file} ({len(df)} ürün)")
+            print(f"Cache bulundu: {cache_file} ({len(df)} urun)")
             return df
-        else:
-            print("Cache boş, yeniden indiriliyor...")
-            os.remove(cache_file)
+        os.remove(cache_file)
 
-    base_url = "https://world.openfoodfacts.org/cgi/search.pl"
-    headers = {"User-Agent": "TurkishGroceryDB-Research/1.0 (academic research project)"}
-    all_products = []
-
-    for page in tqdm(range(1, max_pages + 1), desc="Sayfa indiriliyor"):
-        params = {
-            "action": "process",
-            "tagtype_0": "countries",
-            "tag_contains_0": "contains",
-            "tag_0": "turkey",
-            "fields": ",".join([
-                "code", "product_name", "brands", "categories_tags",
-                "stores_tags", "ingredients_text",
-                *NUTRIENTS_MAP.keys(),
-                "energy-kcal_100g",
-            ]),
-            "json": 1,
-            "page_size": page_size,
-            "page": page,
-        }
-        try:
-            r = requests.get(base_url, params=params, headers=headers, timeout=30)
-            r.raise_for_status()
-            data = r.json()
-        except Exception as e:
-            print(f"Sayfa {page} hata: {e}")
-            import time; time.sleep(5)
-            continue
-
-        products = data.get("products", [])
-        if not products:
-            print(f"Sayfa {page}: ürün kalmadı.")
-            break
-        all_products.extend(products)
-
-    if not all_products:
-        raise RuntimeError("Hiç ürün indirilemedi. API erişimi engellenmiş olabilir.")
-
-    df = pd.json_normalize(all_products)
-    df.to_csv(cache_file, index=False)
-    print(f"{len(df)} ürün indirildi → {cache_file}")
+    con = duckdb.connect()
+    con.execute("INSTALL httpfs; LOAD httpfs;")
+    print("Open Food Facts dokumu taraniyor (birkac dakika surebilir)...")
+    df = con.execute(f"""
+        SELECT code, product_name, brands, categories_tags, stores_tags,
+               ingredients_text, nova_group, nutriments
+        FROM read_parquet('{OFF_PARQUET}')
+        WHERE list_contains(countries_tags, 'en:turkey')
+    """).df()
+    if df.empty:
+        raise RuntimeError("Turkiye etiketli urun bulunamadi.")
+    df.to_parquet(cache_file, index=False)
+    print(f"{len(df)} urun indirildi -> {cache_file}")
     return df
 
 
-def build_nutrient_df(raw_df):
+def _seq(x):
+    """DuckDB bos liste alanlarini NA/NaN olarak dondurur."""
+    return x if isinstance(x, (list, tuple, np.ndarray)) else []
+
+
+def _lang_text(items):
+    """OFF text alanlari [{lang, text}, ...] listesidir; Turkce varsa onu, yoksa ana metni al."""
+    by_lang = {d["lang"]: d["text"] for d in _seq(items) if d is not None and d.get("text")}
+    return by_lang.get("tr") or by_lang.get("main") or next(iter(by_lang.values()), "")
+
+
+def build_nutrient_df(raw_df, min_nutrients=10):
     rows = []
-    for _, row in raw_df.iterrows():
+    for row in raw_df.itertuples(index=False):
         rec = {
-            "original_ID": row.get("code", ""),
-            "name": row.get("product_name", ""),
-            "brand": row.get("brands", ""),
-            "store": "; ".join(row.get("stores_tags", [])) if isinstance(row.get("stores_tags"), list) else "",
-            "category": "; ".join(row.get("categories_tags", [])) if isinstance(row.get("categories_tags"), list) else "",
-            "ingredients": row.get("ingredients_text", ""),
-            "energy_kcal": pd.to_numeric(row.get("energy-kcal_100g"), errors="coerce"),
+            "original_ID": row.code,
+            "name": _lang_text(row.product_name),
+            "brand": row.brands if isinstance(row.brands, str) else "",
+            "store": "; ".join(_seq(row.stores_tags)),
+            "category": "; ".join(_seq(row.categories_tags)),
+            "ingredients": _lang_text(row.ingredients_text),
+            "OFF_nova_group": row.nova_group,
+            "energy_kcal": np.nan,
         }
-        for off_col, gdb_col in NUTRIENTS_MAP.items():
-            rec[gdb_col] = pd.to_numeric(row.get(off_col), errors="coerce")
+        rec.update({c: np.nan for c in NUTRIENT_COLS})
+        for n in _seq(row.nutriments):
+            if n is None:
+                continue
+            if n["name"] in NUTRIENTS_MAP:
+                rec[NUTRIENTS_MAP[n["name"]]] = n["100g"]
+            elif n["name"] == "energy-kcal":
+                rec["energy_kcal"] = n["100g"]
         rows.append(rec)
 
     df = pd.DataFrame(rows)
+    df[NUTRIENT_COLS] = df[NUTRIENT_COLS].apply(pd.to_numeric, errors="coerce")
+    df["OFF_nova_group"] = pd.to_numeric(df["OFF_nova_group"], errors="coerce")
+    # negatif ya da 100 g'i asan degerler veri girisi hatasidir
+    df[NUTRIENT_COLS] = df[NUTRIENT_COLS].where((df[NUTRIENT_COLS] >= 0) & (df[NUTRIENT_COLS] <= 100))
     df["n_nutrients"] = df[NUTRIENT_COLS].notna().sum(axis=1)
-    df_clean = df[df["n_nutrients"] >= 10].copy()
-    print(f"Toplam ürün: {len(df)} | ≥10 besin değeri olan: {len(df_clean)}")
-    return df_clean
+    out = df[df["n_nutrients"] >= min_nutrients].copy()
+    print(f"Toplam urun: {len(df)} | >={min_nutrients} besin degeri olan: {len(out)}")
+    print("Besin sayisi dagilimi:")
+    print(df["n_nutrients"].value_counts().sort_index().to_string())
+    return out
 
 
 def log_transform(df, cols, fill_val=-20):
-    out = df[cols].copy().astype(float)
-    out = out.apply(np.log).replace([np.inf, -np.inf], fill_val).fillna(fill_val)
-    return out
+    """GroceryDB ClassifyDB ile ayni: eksik -> 0, ln, sifir/eksik -> -20."""
+    out = df[cols].astype(float).fillna(0)
+    with np.errstate(divide="ignore"):
+        out = np.log(out)
+    return out.replace([np.inf, -np.inf], fill_val).fillna(fill_val)
 
 
 def train_fpro_model(training_path=TRAINING_CSV, model_cache="fpro_models.pkl"):
@@ -119,75 +118,56 @@ def train_fpro_model(training_path=TRAINING_CSV, model_cache="fpro_models.pkl"):
         with open(model_cache, "rb") as f:
             return pickle.load(f)
 
-    print("Eğitim verisi yükleniyor...")
     train_df = pd.read_csv(training_path)
-    train_df = train_df[train_df["novaclass"].isin([1, 2, 3, 4])].copy()
-    train_df["novaclass"] = train_df["novaclass"].astype(int)
+    # egitim dosyasindaki besin sutunlari zaten ln alinmis (eksikler -20); tekrar log alinmaz
+    X = train_df[NUTRIENT_COLS].values
+    y = train_df["novaclass"].astype(int).values
+    X, y = SMOTE(random_state=42).fit_resample(X, y)
 
-    X_log = log_transform(train_df, NUTRIENT_COLS).values
-    y = train_df["novaclass"].values
-
+    models = []
     cv = StratifiedKFold(n_splits=5, shuffle=True, random_state=42)
-    smote = SMOTE(random_state=42)
-    model_per_fold = []
-
-    for fold, (train_idx, _) in enumerate(cv.split(X_log, y), 1):
-        print(f"  Fold {fold}/5 eğitiliyor...")
-        X_tr, y_tr = X_log[train_idx], y[train_idx]
-        X_tr, y_tr = smote.fit_resample(X_tr, y_tr)
-        clf = RandomForestClassifier(
-            n_estimators=1800, max_features="sqrt", max_depth=260,
-            random_state=42, n_jobs=-1,
-        )
-        clf.fit(X_tr, y_tr)
-        model_per_fold.append(clf)
+    for fold, (train_idx, _) in enumerate(cv.split(X, y), 1):
+        print(f"  Fold {fold}/5 egitiliyor...")
+        clf = RandomForestClassifier(n_estimators=N_TREES, max_features="sqrt", max_depth=260,
+                                     random_state=42, n_jobs=-1)
+        clf.fit(X[train_idx], y[train_idx])
+        models.append(clf)
 
     with open(model_cache, "wb") as f:
-        pickle.dump(model_per_fold, f)
-    print(f"Modeller kaydedildi → {model_cache}")
-    return model_per_fold
+        pickle.dump(models, f)
+    return models
 
 
-def compute_fpro(product_df, model_per_fold):
+def compute_fpro(product_df, models):
+    """FPro = (1 - p(NOVA1) + p(NOVA4)) / 2, bes katin ortalamasi."""
     df = product_df.copy()
-    df[NUTRIENT_COLS] = df[NUTRIENT_COLS].fillna(0)
-    X_log = log_transform(df, NUTRIENT_COLS).values
+    X = log_transform(df, NUTRIENT_COLS).values
 
-    fpro_folds = []
-    for fold_idx, model in enumerate(model_per_fold, 1):
-        probs = model.predict_proba(X_log)
-        classes = list(model.classes_)
-        p1 = probs[:, classes.index(1)]
-        p4 = probs[:, classes.index(4)]
-        fpro_fold = (1 - p1 + p4) / 2
-        df[f"FPro_fold{fold_idx}"] = fpro_fold
-        fpro_folds.append(fpro_fold)
+    probs = np.stack([m.predict_proba(X) for m in models])  # (kat, urun, sinif)
+    classes = list(models[0].classes_)
+    p1, p4 = probs[:, :, classes.index(1)], probs[:, :, classes.index(4)]
+    fpro = (1 - p1 + p4) / 2
 
-    fpro_matrix = np.stack(fpro_folds, axis=1)
-    df["FPro"] = fpro_matrix.mean(axis=1)
-    df["FPro_std"] = fpro_matrix.std(axis=1)
-    df["NOVA_class"] = pd.cut(
-        df["FPro"],
-        bins=[0, 0.25, 0.50, 0.75, 1.01],
-        labels=[1, 2, 3, 4],
-        include_lowest=True,
-    ).astype(int)
-
+    df["FPro"] = fpro.mean(axis=0)
+    df["FPro_std"] = fpro.std(axis=0, ddof=1)
+    mean_probs = probs.mean(axis=0)
+    for i, c in enumerate(classes):
+        df[f"p_NOVA{c}"] = mean_probs[:, i]
+    df["NOVA_pred"] = np.array(classes)[mean_probs.argmax(axis=1)]
     return df
 
 
 if __name__ == "__main__":
-    raw = fetch_turkey_products(max_pages=50, page_size=100)
+    raw = fetch_turkey_products()
     products = build_nutrient_df(raw)
     models = train_fpro_model(TRAINING_CSV)
     results = compute_fpro(products, models)
 
-    out_cols = ["original_ID", "name", "brand", "store", "category",
-                "ingredients", "energy_kcal", *NUTRIENT_COLS,
-                "n_nutrients", "FPro", "FPro_std", "NOVA_class"]
-    results[out_cols].to_csv("TurkishGroceryDB_FPro.csv", index=False)
-    print("\nSonuçlar → TurkishGroceryDB_FPro.csv")
-    print("\n=== FPro Dağılımı ===")
+    results.to_csv("TurkishGroceryDB_FPro.csv", index=False)
+    print("\nSonuclar -> TurkishGroceryDB_FPro.csv")
+    print("\n=== FPro dagilimi ===")
     print(results["FPro"].describe())
-    print("\n=== NOVA Sınıf Dağılımı ===")
-    print(results["NOVA_class"].value_counts().sort_index())
+    print("\n=== Tahmin edilen NOVA sinifi ===")
+    print(results["NOVA_pred"].value_counts().sort_index())
+    print("\n=== Model tahmini x Open Food Facts NOVA etiketi ===")
+    print(pd.crosstab(results["NOVA_pred"], results["OFF_nova_group"], dropna=False))
