@@ -26,6 +26,7 @@ MIN_ING = 20        # bir malzemenin aga girmesi icin en az urun
 MIN_CO = 8          # bir kenar icin en az birlikte gorulme
 MIN_NPMI = 0.25
 MIN_N = 30
+WELL = 0.8         # listenin en az bu kadari OFF sozlugunde taniniyorsa 'iyi taninan'
 
 
 def extract(df, parquet_path, cache="off_ingredients_v2.parquet"):
@@ -68,15 +69,19 @@ def additives(df, order, out_dir):
     print(tab.to_string())
 
     d["FPro_bin"] = pd.cut(d.FPro, np.linspace(0, 1, 11), include_lowest=True)
-    g = d.groupby(["FPro_bin", "country"], observed=True).additives_n.agg(["mean", "size"])
+    # Turkce listelerde tanima dusuk oldugu icin egri yalnizca iyi taninan listelerle cizilir (bkz. D bolumu)
+    g = d[d.well].groupby(["FPro_bin", "country"], observed=True).additives_n.agg(["mean", "size"])
     curve = g["mean"].where(g["size"] >= 15).unstack("country").reindex(columns=order)
-    print("\nFPro dilimine gore ortalama katki sayisi (en az 15 urunlu hucreler):")
+    print(f"\nFPro dilimine gore ortalama katki sayisi, yalniz >= %{100 * WELL:.0f} taninan listeler (en az 15 urunlu hucreler):")
     print(curve.round(2).to_string())
 
     t = d[d.country == TR].copy()
     t["hidden"] = (t.FPro < 0.5) & (t.additives_n >= 3)
     print(f"\nTurkiye: FPro < 0.5 oldugu halde >= 3 katkili urun: {t.hidden.sum()} / {len(t)} (%{100 * t.hidden.mean():.1f}); "
           f"FPro < 0.5 olanlarin %{100 * t[t.FPro < 0.5].hidden.mean():.1f}'i")
+    tw = t[t.well]
+    print(f"  yalniz iyi taninan listelerde: {tw.hidden.sum()} / {len(tw)} (%{100 * tw.hidden.mean():.1f}); "
+          f"FPro < 0.5 olanlarin %{100 * tw[tw.FPro < 0.5].hidden.mean():.1f}'i")
     sub = t.groupby("food_subgroup").agg(urun=("FPro", "size"), FPro_ortanca=("FPro", "median"),
                                          katki_ort=("additives_n", "mean"), gizli=("hidden", "sum"),
                                          gizli_pct=("hidden", lambda s: 100 * s.mean()))
@@ -99,7 +104,7 @@ def additives(df, order, out_dir):
         ax.plot(x, curve[TR].values, color=BLUE, linewidth=1.5, marker="o", markersize=2.8, label="Türkiye")
         ax.plot(x, curve[c].values, color=ORANGE, linewidth=1.5, marker="o", markersize=2.8, label="Comparison country")
         ax.set_title(COUNTRY[c], fontsize=8.5, loc="left")
-        ax.set_xticks([0, 0.5, 1]); ax.set_xlim(0, 1); ax.set_ylim(bottom=0)
+        ax.set_xticks([0, 0.5, 1]); ax.set_xlim(0, 1); ax.set_ylim(0, np.nanmax(curve.values) * 1.06)
         ax.yaxis.grid(True, color=GRID, linewidth=0.5); ax.set_axisbelow(True)
     axes[0, 0].legend(frameon=False, fontsize=7, loc="upper left", handlelength=1.6)
     fig.supxlabel("FPro (bins of 0.1)", fontsize=8, y=0.01); fig.supylabel("Mean number of additives", fontsize=8, x=0.045)
@@ -117,13 +122,8 @@ def additives(df, order, out_dir):
 def recognition_check(df, order, out_dir):
     """Icindekiler listesinin ne kadari OFF sozlugunde taniniyor; katki karsilastirmasi buna duyarli mi?"""
     print("\n=== D) Malzeme tanima orani ve katki karsilastirmasinin duyarliligi ===")
-    d = df[df.ingredients_n > 0].copy()
-    tags = d.ingredients_tags.map(as_list)
-    d["n_tags"] = tags.map(len)
-    d = d[d.n_tags > 0].copy()
-    d["recognised"] = tags[d.index].map(lambda t: np.mean([i.startswith("en:") for i in t]))
+    d = df[(df.ingredients_n > 0) & df.recognised.notna()].copy()
     d["has_add"] = (d.additives_n >= 1).astype(float)
-    d["well"] = d.recognised >= 0.8
 
     rec = pd.DataFrame({
         "urun": d.groupby("country").size(),
@@ -307,6 +307,16 @@ def simple_formulation(df, order, out_dir):
     print("\nTurkiye'de sade ve sade olmayan urunlerin FPro ortancasi:",
           t.groupby("simple").FPro.median().round(3).rename({0.0: "sade degil", 1.0: "sade"}).to_dict())
     pv.to_csv(os.path.join(out_dir, "sade_formulasyon_altgrup_x_ulke.csv"))
+    w = d[d.well]
+    gw = w.groupby(["stratum_sub", "country"]).simple.agg(["mean", "size"])
+    pw = (100 * gw["mean"]).where(gw["size"] >= MIN_N).unstack("country").reindex(columns=order).dropna(subset=[TR])
+    pw["TR - digerlerinin ortancasi"] = pw[TR] - pw[[c for c in order if c != TR]].median(axis=1)
+    print(f"\nAyni tablo, yalniz >= %{100 * WELL:.0f} taninan listeler:")
+    print(pw.sort_values("TR - digerlerinin ortancasi", ascending=False).round(1).to_string())
+    gs = common_strata(w, "food_group")
+    print("Ulke geneli (gida grubu duzeyinde standardize), iyi taninan listeler:")
+    print((100 * standardized(w, "simple", "food_group", gs)).reindex(order).round(1).to_string())
+    pw.to_csv(os.path.join(out_dir, "sade_formulasyon_iyi_taninan.csv"))
 
 
 def main(drive=DRIVE, parquet_path=PARQUET):
@@ -321,6 +331,9 @@ def main(drive=DRIVE, parquet_path=PARQUET):
     df["food_group"] = df.food_group.fillna("(grup yok)").str.replace("en:", "", regex=False)
     df["food_subgroup"] = df.food_subgroup.fillna("(alt grup yok)").str.replace("en:", "", regex=False)
     df["stratum_sub"] = df.food_group + " / " + df.food_subgroup
+    tags = df.ingredients_tags.map(as_list)
+    df["recognised"] = tags.map(lambda t: np.mean([i.startswith("en:") for i in t]) if len(t) else np.nan)
+    df["well"] = df.recognised >= WELL
     order = [c for c in COUNTRY if c in set(df.country)]
     additives(df, order, out_dir)
     network(df, out_dir)
