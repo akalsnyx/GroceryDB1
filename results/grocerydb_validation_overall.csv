@@ -1,0 +1,4 @@
+,n,spearman,pearson,mean_diff,mean_abs_diff,share_abs_diff_gt_0.2,same_class
+12P yeniden uretim,26657.0,0.99632,0.99742,0.00072,0.01073,0.00026,0.98462
+7P / yayimlanan 12P,26648.0,0.92353,0.94732,0.01601,0.05943,0.02724,
+6P / yayimlanan 12P,26648.0,0.89652,0.91933,0.02109,0.07176,0.05711,
