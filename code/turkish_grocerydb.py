@@ -32,10 +32,16 @@ TRAINING_CSV = "training_data.csv"
 
 def fetch_turkey_products(max_pages=50, page_size=100, cache_file="off_turkey_raw.csv"):
     if os.path.exists(cache_file):
-        print(f"Cache bulundu: {cache_file}")
-        return pd.read_csv(cache_file, low_memory=False)
+        df = pd.read_csv(cache_file, low_memory=False)
+        if len(df) > 0:
+            print(f"Cache bulundu: {cache_file} ({len(df)} ürün)")
+            return df
+        else:
+            print("Cache boş, yeniden indiriliyor...")
+            os.remove(cache_file)
 
     base_url = "https://world.openfoodfacts.org/cgi/search.pl"
+    headers = {"User-Agent": "TurkishGroceryDB-Research/1.0 (academic research project)"}
     all_products = []
 
     for page in tqdm(range(1, max_pages + 1), desc="Sayfa indiriliyor"):
@@ -55,18 +61,22 @@ def fetch_turkey_products(max_pages=50, page_size=100, cache_file="off_turkey_ra
             "page": page,
         }
         try:
-            r = requests.get(base_url, params=params, timeout=30)
+            r = requests.get(base_url, params=params, headers=headers, timeout=30)
             r.raise_for_status()
             data = r.json()
         except Exception as e:
             print(f"Sayfa {page} hata: {e}")
-            break
+            import time; time.sleep(5)
+            continue
 
         products = data.get("products", [])
         if not products:
             print(f"Sayfa {page}: ürün kalmadı.")
             break
         all_products.extend(products)
+
+    if not all_products:
+        raise RuntimeError("Hiç ürün indirilemedi. API erişimi engellenmiş olabilir.")
 
     df = pd.json_normalize(all_products)
     df.to_csv(cache_file, index=False)
