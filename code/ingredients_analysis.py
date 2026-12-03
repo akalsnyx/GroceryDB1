@@ -68,9 +68,9 @@ def additives(df, order, out_dir):
     print(tab.to_string())
 
     d["FPro_bin"] = pd.cut(d.FPro, np.linspace(0, 1, 11), include_lowest=True)
-    d["grp"] = np.where(d.country == TR, "Türkiye", "Other six countries")
-    curve = d.groupby(["FPro_bin", "grp"], observed=True).additives_n.mean().unstack("grp")
-    print("\nFPro dilimine gore ortalama katki sayisi:")
+    g = d.groupby(["FPro_bin", "country"], observed=True).additives_n.agg(["mean", "size"])
+    curve = g["mean"].where(g["size"] >= 15).unstack("country").reindex(columns=order)
+    print("\nFPro dilimine gore ortalama katki sayisi (en az 15 urunlu hucreler):")
     print(curve.round(2).to_string())
 
     t = d[d.country == TR].copy()
@@ -92,25 +92,65 @@ def additives(df, order, out_dir):
     tab.to_csv(os.path.join(out_dir, "katki_ulke.csv")); sub.to_csv(os.path.join(out_dir, "katki_turkiye_altgrup.csv"))
     curve.to_csv(os.path.join(out_dir, "katki_fpro_egrisi.csv"))
 
-    fig, axes = plt.subplots(1, 2, figsize=(7.2, 3.0), gridspec_kw=dict(wspace=0.75, width_ratios=[1, 1.1]))
-    ax = axes[0]
-    x = np.linspace(0.05, 0.95, 10)[: len(curve)]
-    for name, color in [("Other six countries", ORANGE), ("Türkiye", BLUE)]:
-        if name in curve:
-            ax.plot(x, curve[name].values, color=color, linewidth=1.6, marker="o", markersize=3.5, label=name)
-    ax.legend(frameon=False, fontsize=7, loc="upper left", handlelength=1.6)
-    ax.set(xlim=(0, 1), xlabel="FPro (bins of 0.1)", ylabel="Mean number of additives")
-    ax.set_xticks([0, 0.25, 0.5, 0.75, 1]); ax.set_ylim(bottom=0)
-    ax.yaxis.grid(True, color=GRID, linewidth=0.5); ax.set_axisbelow(True)
-    ax = axes[1]
+    x = np.array([iv.mid for iv in curve.index])
+    others = [c for c in order if c != TR]
+    fig, axes = plt.subplots(2, 3, figsize=(7.2, 4.3), sharex=True, sharey=True, gridspec_kw=dict(wspace=0.12, hspace=0.32))
+    for ax, c in zip(axes.ravel(), others):
+        ax.plot(x, curve[TR].values, color=BLUE, linewidth=1.5, marker="o", markersize=2.8, label="Türkiye")
+        ax.plot(x, curve[c].values, color=ORANGE, linewidth=1.5, marker="o", markersize=2.8, label="Comparison country")
+        ax.set_title(COUNTRY[c], fontsize=8.5, loc="left")
+        ax.set_xticks([0, 0.5, 1]); ax.set_xlim(0, 1); ax.set_ylim(bottom=0)
+        ax.yaxis.grid(True, color=GRID, linewidth=0.5); ax.set_axisbelow(True)
+    axes[0, 0].legend(frameon=False, fontsize=7, loc="upper left", handlelength=1.6)
+    fig.supxlabel("FPro (bins of 0.1)", fontsize=8, y=0.01); fig.supylabel("Mean number of additives", fontsize=8, x=0.045)
+    save(fig, os.path.join(out_dir, "figures"), "Fig5_additives_by_country")
+
     s2 = sub[(sub.gizli_pct > 0) & ~sub.index.str.contains("yok")].sort_values("gizli_pct")
+    fig, ax = plt.subplots(figsize=(3.5, 0.26 * len(s2) + 0.9))
     ax.barh(range(len(s2)), s2.gizli_pct, color=BLUE, height=0.6)
     ax.set_yticks(range(len(s2))); ax.set_yticklabels([pretty(str(i).replace("en:", "")) for i in s2.index])
     ax.set_xlabel("Share of products with FPro < 0.5\nand ≥ 3 additives (%)")
     ax.xaxis.grid(True, color=GRID, linewidth=0.5); ax.set_axisbelow(True); ax.tick_params(axis="y", length=0)
-    for a, letter in zip(axes, "ab"):
-        panel_label(a, letter)
-    save(fig, os.path.join(out_dir, "figures"), "Fig5_additives")
+    save(fig, os.path.join(out_dir, "figures"), "Fig7_low_fpro_many_additives")
+
+
+def recognition_check(df, order, out_dir):
+    """Icindekiler listesinin ne kadari OFF sozlugunde taniniyor; katki karsilastirmasi buna duyarli mi?"""
+    print("\n=== D) Malzeme tanima orani ve katki karsilastirmasinin duyarliligi ===")
+    d = df[df.ingredients_n > 0].copy()
+    tags = d.ingredients_tags.map(as_list)
+    d["n_tags"] = tags.map(len)
+    d = d[d.n_tags > 0].copy()
+    d["recognised"] = tags[d.index].map(lambda t: np.mean([i.startswith("en:") for i in t]))
+    d["has_add"] = (d.additives_n >= 1).astype(float)
+    d["well"] = d.recognised >= 0.8
+
+    rec = pd.DataFrame({
+        "urun": d.groupby("country").size(),
+        "taninan_ort_%": 100 * d.groupby("country").recognised.mean(),
+        "taninan_ortanca_%": 100 * d.groupby("country").recognised.median(),
+        ">=%80_taninan_urun_%": 100 * d.groupby("country").well.mean(),
+    }).reindex(order).round(1)
+    print(rec.to_string())
+
+    d["rec_band"] = pd.cut(d.recognised, [0, 0.5, 0.8, 1.0], include_lowest=True, labels=["<=50%", "50-80%", ">80%"])
+    band = d.groupby(["country", "rec_band"], observed=True).additives_n.mean().unstack("rec_band").reindex(order)
+    print("\nTanima duzeyine gore ortalama katki sayisi (dusuk tanimada katki az ise eksik sayim var demektir):")
+    print(band.round(2).to_string())
+
+    rows = {}
+    for label, sel in [("tum listeler", d), ("yalniz >=%80 taninan", d[d.well])]:
+        strata = common_strata(sel, "food_group")
+        rows[(label, "urun")] = sel.groupby("country").size()
+        rows[(label, "katki_ort_TR_bil")] = standardized(sel, "additives_n", "food_group", strata)
+        rows[(label, ">=1_katki_%_TR_bil")] = 100 * standardized(sel, "has_add", "food_group", strata)
+    cmp_tab = pd.DataFrame(rows).reindex(order).round(2)
+    print("\nKatki karsilastirmasi, gida grubu duzeyinde Turkiye bilesimine standardize:")
+    print(cmp_tab.to_string())
+    for label in ["tum listeler", "yalniz >=%80 taninan"]:
+        print(f"  siralama ({label}): " + " < ".join(cmp_tab[(label, "katki_ort_TR_bil")].sort_values().index))
+    rec.to_csv(os.path.join(out_dir, "tanima_orani_ulke.csv")); band.to_csv(os.path.join(out_dir, "tanima_duzeyi_katki.csv"))
+    cmp_tab.to_csv(os.path.join(out_dir, "katki_duyarlilik.csv"))
 
 
 def network(df, out_dir):
@@ -285,6 +325,7 @@ def main(drive=DRIVE, parquet_path=PARQUET):
     additives(df, order, out_dir)
     network(df, out_dir)
     simple_formulation(df, order, out_dir)
+    recognition_check(df, order, out_dir)
     print(f"\nTablolar ve sekiller -> {out_dir}")
 
 
