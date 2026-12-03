@@ -8,6 +8,7 @@ import duckdb
 import matplotlib
 
 matplotlib.use("Agg")
+import matplotlib.patheffects as pe
 import matplotlib.pyplot as plt
 import networkx as nx
 import numpy as np
@@ -27,7 +28,7 @@ MIN_NPMI = 0.25
 MIN_N = 30
 
 
-def extract(df, parquet_path, cache="off_ingredients.parquet"):
+def extract(df, parquet_path, cache="off_ingredients_v2.parquet"):
     if os.path.exists(cache):
         return pd.read_parquet(cache)
     if not os.path.exists(parquet_path):
@@ -37,7 +38,7 @@ def extract(df, parquet_path, cache="off_ingredients.parquet"):
     con = duckdb.connect()
     con.register("codes", df[["code"]].drop_duplicates())
     out = con.execute(f"""
-        SELECT code, additives_n, ingredients_n, additives_tags, ingredients_tags
+        SELECT code, additives_n, ingredients_n, additives_tags, ingredients_original_tags AS ingredients_tags
         FROM read_parquet('{parquet_path}') WHERE code IN (SELECT code FROM codes)
     """).df().drop_duplicates("code")
     out.to_parquet(cache, index=False)
@@ -62,7 +63,7 @@ def additives(df, order, out_dir):
         "katki_ort_TR_bilesimiyle": standardized(d, "additives_n", "stratum_sub", strata),
         ">=1_katki_%_TR_bil": 100 * standardized(d, "has_add", "stratum_sub", strata),
         ">=5_katki_%_TR_bil": 100 * standardized(d, "many_add", "stratum_sub", strata),
-        "FPro~katki_Spearman": d.groupby("country").apply(lambda g: spearmanr(g.FPro, g.additives_n)[0]),
+        "FPro~katki_Spearman": pd.Series({c: spearmanr(g.FPro, g.additives_n)[0] for c, g in d.groupby("country")}),
     }).reindex(order).round(3)
     print(tab.to_string())
 
@@ -102,10 +103,10 @@ def additives(df, order, out_dir):
     ax.set_xticks([0, 0.25, 0.5, 0.75, 1]); ax.set_ylim(bottom=0)
     ax.yaxis.grid(True, color=GRID, linewidth=0.5); ax.set_axisbelow(True)
     ax = axes[1]
-    s2 = sub.sort_values("gizli_pct").tail(12)
+    s2 = sub[(sub.gizli_pct > 0) & ~sub.index.str.contains("yok")].sort_values("gizli_pct")
     ax.barh(range(len(s2)), s2.gizli_pct, color=BLUE, height=0.6)
     ax.set_yticks(range(len(s2))); ax.set_yticklabels([pretty(str(i).replace("en:", "")) for i in s2.index])
-    ax.set_xlabel("Products with FPro < 0.5 and ≥ 3 additives (%)")
+    ax.set_xlabel("Share of products with FPro < 0.5\nand ≥ 3 additives (%)")
     ax.xaxis.grid(True, color=GRID, linewidth=0.5); ax.set_axisbelow(True); ax.tick_params(axis="y", length=0)
     for a, letter in zip(axes, "ab"):
         panel_label(a, letter)
@@ -171,17 +172,20 @@ def network(df, out_dir):
                   "FPro_ortanca": [ing_tab.FPro_ortanca.get(v, np.nan) for v in G]}).to_csv(
         os.path.join(out_dir, "malzeme_agi_dugumler.csv"), index=False)
 
-    pos = nx.spring_layout(G, weight="weight", seed=42, k=1.6 / np.sqrt(max(G.number_of_nodes(), 1)), iterations=200)
-    fig, ax = plt.subplots(figsize=(7.2, 6.0))
-    nx.draw_networkx_edges(G, pos, ax=ax, width=0.3, edge_color="#c9c9c9", alpha=0.7)
-    vals = np.array([ing_tab.FPro_ortanca.get(v, overall) for v in G])
-    sizes = np.array([freq["en:" + v] for v in G], dtype=float)
-    sc = ax.scatter([pos[v][0] for v in G], [pos[v][1] for v in G], s=6 + 260 * sizes / sizes.max(), c=vals, cmap=SEQ,
-                    vmin=0, vmax=1, edgecolor="white", linewidth=0.5, zorder=3)
-    for v in sorted(G, key=lambda v: -freq["en:" + v])[:35]:
-        ax.text(pos[v][0], pos[v][1], " " + pretty(v), fontsize=6, va="center", ha="left", color=INK, zorder=4)
+    H = G.subgraph(max(nx.connected_components(G), key=len)) if G.number_of_nodes() else G
+    pos = nx.spring_layout(H, weight="weight", seed=42, k=2.8 / np.sqrt(max(H.number_of_nodes(), 1)), iterations=300)
+    fig, ax = plt.subplots(figsize=(7.2, 6.4))
+    nx.draw_networkx_edges(H, pos, ax=ax, width=0.25, edge_color="#c9c9c9", alpha=0.6)
+    vals = np.array([ing_tab.FPro_ortanca.get(v, overall) for v in H])
+    sizes = np.array([freq["en:" + v] for v in H], dtype=float)
+    sc = ax.scatter([pos[v][0] for v in H], [pos[v][1] for v in H], s=5 + 150 * sizes / sizes.max(), c=vals, cmap=SEQ,
+                    vmin=0, vmax=1, edgecolor="white", linewidth=0.4, zorder=3)
+    halo = [pe.withStroke(linewidth=1.6, foreground="white")]
+    for v in sorted(H, key=lambda v: -freq["en:" + v])[:28]:
+        ax.text(pos[v][0], pos[v][1], "  " + pretty(v), fontsize=5.8, va="center", ha="left", color=INK, zorder=5,
+                path_effects=halo)
     ax.set_axis_off()
-    cb = fig.colorbar(sc, ax=ax, fraction=0.03, pad=0.01)
+    cb = fig.colorbar(sc, ax=ax, fraction=0.03, pad=0.01, shrink=0.6)
     cb.set_label("Median FPro of products containing the ingredient", fontsize=7.5); cb.outline.set_visible(False)
     save(fig, os.path.join(out_dir, "figures"), "Fig6_ingredient_network")
 

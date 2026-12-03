@@ -106,7 +106,7 @@ def fig_validation(out_dir, results=RESULTS):
 
 
 def fig_turkey_overview(out_dir, tr):
-    fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.9), gridspec_kw=dict(wspace=0.28, width_ratios=[1.15, 1]))
+    fig, axes = plt.subplots(1, 2, figsize=(7.2, 2.9), gridspec_kw=dict(wspace=0.28, width_ratios=[1, 1.1]))
     ax = axes[0]
     ax.hist(tr.FPro, bins=np.linspace(0, 1, 41), color=BLUE, edgecolor="white", linewidth=0.4)
     med = tr.FPro.median()
@@ -121,7 +121,7 @@ def fig_turkey_overview(out_dir, tr):
     groups = [(g, v) for g, v in groups if len(v)]
     boxes(ax, [v for _, v in groups])
     ax.set_xticks(range(1, len(groups) + 1))
-    ax.set_xticklabels([f"{g}\nn = {len(v):,}" for g, v in groups])
+    ax.set_xticklabels([f"{g}\n(n={len(v):,})" for g, v in groups], fontsize=6.5)
     ax.set(ylim=(0, 1), ylabel="FPro", xlabel="Open Food Facts NOVA group")
     ax.yaxis.grid(True, color=GRID, linewidth=0.5); ax.set_axisbelow(True)
     for a, letter in zip(axes, "ab"):
