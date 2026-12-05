@@ -137,7 +137,9 @@ def main():
     tr, Xtr = clean(tr)
     tr["FPro_FIN"], tr["NOVA_FIN"] = score(models, Xtr)
 
-    ours = pd.read_csv(ours_path, dtype={"code": str})
+    ours = pd.read_csv(ours_path, dtype={"code": str, "original_ID": str})
+    if "code" not in ours.columns:   # ana cikti barkodu original_ID olarak tutar
+        ours = ours.rename(columns={"original_ID": "code"})
     keep = [c for c in ["code", "panel", "FPro", "NOVA_pred", "FPro_12P", "OFF_nova_group"] if c in ours.columns]
     m = tr.drop(columns=["nova_group"]).merge(ours[keep], on="code", how="inner")
     print(f"\nOn besini tam ve bizim tarafimizdan puanlanan Turk urunu: {len(m)}")
