@@ -179,20 +179,27 @@ def main():
     import matplotlib.pyplot as plt
     matplotlib.rcParams.update({"font.family": "DejaVu Sans", "font.size": 8})
     fig, ax = plt.subplots(figsize=(85 / 25.4, 85 / 25.4))
-    for p, c in [("7P", "#257de0"), ("6P", "#f47230")]:
-        s = m[m.panel == p] if "panel" in m else m
-        ax.scatter(s.FPro, s.FPro_FIN, s=8, alpha=0.6, color=c, edgecolor="none", label=f"{p} (n={len(s)})")
+    groups = [(p, c) for p, c in [("7P", "#257de0"), ("6P", "#f47230")]
+              if "panel" in m and (m.panel == p).sum() > 0]
+    if len(groups) < 2:   # tek panel ya da panel sutunu yok: tek seri
+        ax.scatter(m.FPro, m.FPro_FIN, s=9, alpha=0.55, color="#257de0", edgecolor="none")
+    else:
+        for p, c in groups:
+            s = m[m.panel == p]
+            ax.scatter(s.FPro, s.FPro_FIN, s=9, alpha=0.55, color=c, edgecolor="none", label=f"{p} (n={len(s)})")
+        ax.legend(frameon=False, loc="lower right")
     ax.plot([0, 1], [0, 1], color="0.5", lw=0.8, ls="--")
     r = spearmanr(m.FPro, m.FPro_FIN)[0]
-    ax.set(xlim=(0, 1), ylim=(0, 1), xlabel="FPro, this study (mandatory label panel)",
-           ylabel="FPro, ten-nutrient model (Nedaei Janbesaraei et al.)")
-    ax.text(0.03, 0.95, f"Spearman ρ = {r:.2f}\nn = {len(m)}", transform=ax.transAxes, va="top")
-    ax.legend(frameon=False, loc="lower right")
+    ticks = [0, .25, .5, .75, 1]
+    ax.set(xlim=(-0.02, 1.02), ylim=(-0.02, 1.02), xticks=ticks, yticks=ticks,
+           xlabel="FPro, this study (mandatory label panel)",
+           ylabel="FPro, ten-nutrient model\n(Nedaei Janbesaraei et al., 2026)")
+    ax.text(0.03, 0.97, f"Spearman ρ = {r:.2f}\nn = {len(m)}", transform=ax.transAxes, va="top")
     for s in ["top", "right"]:
         ax.spines[s].set_visible(False)
     fig.tight_layout()
-    for ext in ["png", "pdf"]:
-        fig.savefig(os.path.join(out_dir, f"FigS_finland_comparison.{ext}"), dpi=600)
+    for ext in ["png", "pdf", "tiff"]:
+        fig.savefig(os.path.join(out_dir, f"FigS1_finland_comparison.{ext}"), dpi=600)
     print(f"\nCiktilar -> {out_dir}")
 
 
