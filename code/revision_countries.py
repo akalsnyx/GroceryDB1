@@ -206,8 +206,9 @@ def main(drive=DRIVE):
             print(f"\nAdditive threshold matrix, Türkiye, {label} (harmonised scores):\n", mat.to_string())
             mat.to_csv(os.path.join(out, f"additive_threshold_matrix_{label}.csv"))
         low = t[(t.FPro_6P_H < 0.5) & (t.additives_n >= 3)]
-        cls = Counter(functional_class(a) for tags in low.additives_tags for a in set(as_list(tags)))
-        ref = Counter(functional_class(a) for tags in t.additives_tags for a in set(as_list(tags)))
+        # count each product once per class (a product with E202 and E211 is one preservative product)
+        cls = Counter(c for tags in low.additives_tags for c in {functional_class(a) for a in as_list(tags)})
+        ref = Counter(c for tags in t.additives_tags for c in {functional_class(a) for a in as_list(tags)})
         fc = pd.DataFrame({"low_score_many_additives_products": pd.Series(cls), "all_products": pd.Series(ref)}).fillna(0).astype(int)
         fc["share_low_%"] = (100 * fc.iloc[:, 0] / max(len(low), 1)).round(1)
         fc["share_all_%"] = (100 * fc.iloc[:, 1] / max(len(t), 1)).round(1)
