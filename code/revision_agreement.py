@@ -129,9 +129,11 @@ def main(val_csv, carb_dir, tr_parquet, repro_dir, out):
         ax.hexbin(m, d, gridsize=60, cmap="Blues", mincnt=1, bins="log", linewidths=0)
         for yv, ls in [(mu, "-"), (mu - 1.96 * sd, "--"), (mu + 1.96 * sd, "--")]:
             ax.axhline(yv, color="#f47230", lw=0.9, ls=ls)
-        ax.text(0.99, mu + 1.96 * sd + 0.02, f"+1.96 SD = {mu + 1.96 * sd:.2f}", ha="right", va="bottom", fontsize=6)
-        ax.text(0.99, mu - 1.96 * sd - 0.02, f"−1.96 SD = {mu - 1.96 * sd:.2f}", ha="right", va="top", fontsize=6)
-        ax.text(0.99, mu + 0.02, f"bias = {mu:+.3f}", ha="right", va="bottom", fontsize=6)
+        import matplotlib.patheffects as pe
+        halo = [pe.withStroke(linewidth=2, foreground="white")]
+        ax.text(0.02, mu + 1.96 * sd + 0.02, f"upper limit {mu + 1.96 * sd:.2f}", ha="left", va="bottom", fontsize=6, path_effects=halo)
+        ax.text(0.02, mu - 1.96 * sd - 0.02, f"lower limit {mu - 1.96 * sd:.2f}", ha="left", va="top", fontsize=6, path_effects=halo)
+        ax.text(0.02, mu + 0.02, f"bias {mu:+.3f}", ha="left", va="bottom", fontsize=6, path_effects=halo)
         ax.set(xlim=(0, 1), ylim=(-0.75, 0.75), xlabel="Mean of reduced-panel and published FPro",
                ylabel="Reduced-panel minus published FPro")
         ax.set_title(f"{lbl} (n = {len(d):,}; CCC = {ccc(a, b):.2f})", loc="left", fontsize=7.5)

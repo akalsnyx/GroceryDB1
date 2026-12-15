@@ -159,3 +159,40 @@ if __name__ == "__main__":
         calibration(tr, out)
     if what in ("ablation", "all"):
         ablation(tr, foods, out)
+
+
+def ablation_figure(out):
+    """MAE against the published 12P score for every panel, by number of nutrients."""
+    import matplotlib
+    matplotlib.use("Agg")
+    import matplotlib.pyplot as plt
+    import matplotlib.patheffects as pe
+    plt.rcParams.update({"font.family": "DejaVu Sans", "font.size": 7})
+    a = pd.read_csv(f"{out}/ablation_panels.csv")
+    sub = a[a.panel.str.startswith("6P") | (a.panel == "12P (all)")]
+    loo = a[a.panel.str.startswith("12P −")]
+    best = sub.loc[sub.groupby("n_nutrients").MAE_product.idxmin()].sort_values("n_nutrients")
+    fig, ax = plt.subplots(figsize=(120 / 25.4, 80 / 25.4))
+    rng = np.random.default_rng(0)
+    ax.scatter(sub.n_nutrients + rng.uniform(-0.12, 0.12, len(sub)), sub.MAE_product, s=10, color="#9dc8f7", edgecolor="none",
+               label="6P + any subset of the other six")
+    ax.plot(best.n_nutrients, best.MAE_product, color="#257de0", lw=1.4, marker="o", ms=3.5, label="Best panel of each size")
+    ax.scatter(loo.n_nutrients - 0.25, loo.MAE_product, s=14, color="#f47230", marker="D", edgecolor="none", label="12P minus one mandatory nutrient")
+    halo = [pe.withStroke(linewidth=2, foreground="white")]
+    prev = set()
+    for _, r in best.iterrows():
+        cur = set(r.panel.split("+ ")[-1].split(", ")) if "+" in r.panel else set()
+        if 7 <= r.n_nutrients <= 11:
+            txt = " ".join("+" + x for x in sorted(cur - prev)) + ("".join(" −" + x for x in sorted(prev - cur)))
+            ax.text(r.n_nutrients + 0.12, r.MAE_product + 0.0015, txt, fontsize=6, path_effects=halo)
+        prev = cur
+    s = loo[loo.panel == "12P − sodium"].iloc[0]
+    ax.text(s.n_nutrients - 0.35, s.MAE_product, "−sodium", ha="right", va="center", fontsize=6, path_effects=halo)
+    ax.set(xlabel="Number of nutrients in the panel", ylabel="Mean absolute difference from published FPro",
+           xticks=range(6, 13), ylim=(0, None))
+    for sp in ["top", "right"]:
+        ax.spines[sp].set_visible(False)
+    ax.legend(frameon=False, fontsize=6, loc="lower left")
+    fig.tight_layout()
+    for ext in ["png", "pdf", "tiff"]:
+        fig.savefig(f"{out}/Fig_ablation.{ext}", dpi=600)

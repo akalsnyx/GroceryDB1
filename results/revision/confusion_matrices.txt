@@ -1,0 +1,42 @@
+## FNDDS grouped CV, 6P
+           pred NOVA1  pred NOVA2  pred NOVA3  pred NOVA4
+ref NOVA1        3100           4         117         168
+ref NOVA2          11         226           3          35
+ref NOVA3         127           8        1536         192
+ref NOVA4          92          59         163        4658
+
+## FNDDS grouped CV, 6P-H
+           pred NOVA1  pred NOVA2  pred NOVA3  pred NOVA4
+ref NOVA1        3092           7         118         172
+ref NOVA2          11         227           3          34
+ref NOVA3         122          10        1549         182
+ref NOVA4          93          60         161        4658
+
+## FNDDS grouped CV, 7P
+           pred NOVA1  pred NOVA2  pred NOVA3  pred NOVA4
+ref NOVA1        3118           5         110         156
+ref NOVA2          11         224           5          35
+ref NOVA3         108           7        1575         173
+ref NOVA4          77          55         134        4706
+
+## FNDDS grouped CV, 7P-H
+           pred NOVA1  pred NOVA2  pred NOVA3  pred NOVA4
+ref NOVA1        3125           6         111         147
+ref NOVA2          11         224           5          35
+ref NOVA3         103           7        1582         171
+ref NOVA4          76          54         136        4706
+
+## Türkiye vs Open Food Facts NOVA, original panels
+           pred NOVA1  pred NOVA2  pred NOVA3  pred NOVA4
+ref NOVA1         133           9          11          30
+ref NOVA2           1          21           0           8
+ref NOVA3          17           3          62         195
+ref NOVA4          72          43          68         700
+
+## Türkiye vs Open Food Facts NOVA, harmonised panels
+           pred NOVA1  pred NOVA2  pred NOVA3  pred NOVA4
+ref NOVA1         116           8          11          48
+ref NOVA2           1          21           0           8
+ref NOVA3          15           3          62         197
+ref NOVA4          66          41          69         707
+
