@@ -19,7 +19,9 @@ Reviewer comments on the country comparison and the additive analysis (run in Co
 
 Colab (one cell):
     !pip -q install duckdb imbalanced-learn huggingface_hub
-    !git clone -q https://github.com/akalsnyx/GroceryDB1.git 2>/dev/null; %cd GroceryDB1/code
+    %cd /content
+    !rm -rf GroceryDB1 && git clone -q https://github.com/akalsnyx/GroceryDB1.git
+    %cd /content/GroceryDB1/code
     !cp ../data/GroceryDB_training_dataset_SRFNDSS_2001_2018_NOVA123_multi_compositions_12Nutrients.csv training_data.csv
     %run revision_countries.py
 """
@@ -60,17 +62,24 @@ def std_means(df, value, strata, weights="TR"):
 
 
 def cluster_boot(df, value, strata, seed=0):
-    """Resample barcodes (clusters) jointly across countries; TR weights."""
+    """Resample barcodes (clusters) jointly across countries; TR weights.
+    Vectorised: each replicate gives every barcode a multinomial count, rows inherit it as a weight."""
     rng = np.random.default_rng(seed)
-    d = df[df.stratum_sub.isin(strata)][["code", "country", "stratum_sub", value]].reset_index(drop=True)
-    codes = d.code.unique()
-    groups = d.groupby("code").indices
+    d = df[df.stratum_sub.isin(strata)].reset_index(drop=True)
+    code_id, codes = pd.factorize(d.code)
+    cell_id, cells = pd.factorize(d.country + "||" + d.stratum_sub)
+    v = d[value].values
+    ctry = np.array([c.split("||")[0] for c in cells]); strt = np.array([c.split("||")[1] for c in cells])
+    tr_cells = ctry == TR
     out = []
     for _ in range(N_BOOT):
-        pick = rng.choice(codes, len(codes), replace=True)
-        idx = np.concatenate([groups[c] for c in pick])
-        s = std_means(d.iloc[idx], value, strata)
-        out.append(s - s[TR])
+        w = rng.multinomial(len(codes), np.full(len(codes), 1 / len(codes)))[code_id].astype(float)
+        n = np.bincount(cell_id, w, len(cells)); m = np.bincount(cell_id, w * v, len(cells)) / np.where(n > 0, n, np.nan)
+        cell = pd.DataFrame({"c": ctry, "s": strt, "m": m, "n": n})
+        wt = cell[tr_cells].set_index("s").n.reindex(strata).fillna(0); wt = wt / wt.sum()
+        mm = cell.pivot(index="c", columns="s", values="m").reindex(columns=strata)
+        r = (mm * wt).sum(axis=1).reindex(ORDER)
+        out.append(r - r[TR])
     b = pd.DataFrame(out)
     return pd.DataFrame({"low": b.quantile(0.025), "high": b.quantile(0.975)})
 
@@ -120,18 +129,26 @@ def main(drive=DRIVE):
             print(f"  {len(cols)} nutrients, forest {k}/5", flush=True)
         return ms
 
-    train = add_available_carb_log(pd.read_csv(tg.TRAINING_CSV))
-    eu = df.country != US
-    print("Training the original six-nutrient model...", flush=True)
-    m6 = fit(train, tg.P6)
-    df["FPro_6P"] = tg.compute_fpro(df, m6, tg.P6).FPro.values
-    del m6; gc.collect()
-    print("Training the harmonised six-nutrient model...", flush=True)
-    m6h = fit(train, P6H)
-    df["FPro_6P_H"] = df.FPro_6P
-    x = add_available_carb_raw(df[eu].copy(), "EU")
-    df.loc[eu, "FPro_6P_H"] = tg.compute_fpro(x, m6h, P6H).FPro.values
-    del m6h, x; gc.collect()
+    cache = os.path.join(out, "scores_6P_6PH.csv")   # checkpoint: models are trained only once
+    if os.path.exists(cache):
+        print("Scores found on Drive, training skipped:", cache, flush=True)
+        sc = pd.read_csv(cache, dtype={"code": str})
+        df = df.merge(sc, on=["code", "country"], how="left")
+    else:
+        train = add_available_carb_log(pd.read_csv(tg.TRAINING_CSV))
+        eu = df.country != US
+        print("Training the original six-nutrient model...", flush=True)
+        m6 = fit(train, tg.P6)
+        df["FPro_6P"] = tg.compute_fpro(df, m6, tg.P6).FPro.values
+        del m6; gc.collect()
+        print("Training the harmonised six-nutrient model...", flush=True)
+        m6h = fit(train, P6H)
+        df["FPro_6P_H"] = df.FPro_6P
+        x = add_available_carb_raw(df[eu].copy(), "EU")
+        df.loc[eu, "FPro_6P_H"] = tg.compute_fpro(x, m6h, P6H).FPro.values
+        del m6h, x, train; gc.collect()
+        df[["code", "country", "FPro_6P", "FPro_6P_H"]].to_csv(cache, index=False)
+        print("Scores saved:", cache, flush=True)
     shift = (df.FPro_6P_H - df.FPro_6P).groupby(df.country).agg(["mean", lambda s: s.abs().mean()]).reindex(ORDER)
     shift.columns = ["mean_shift", "mean_abs_shift"]
     print("Shift from harmonisation by country (US unchanged by design):\n", shift.round(4).to_string())
@@ -161,6 +178,7 @@ def main(drive=DRIVE):
     print("\nShare of products whose barcode is also sampled in another country:\n", (100 * sh).round(1).to_string())
     alone = df[~df.code.isin(shared)]
     s_no = std_means(alone, "FPro_6P_H", common(alone, "stratum_sub", (NOGROUP,)))
+    print(f"Cluster bootstrap ({N_BOOT} replicates)...", flush=True)
     ci = cluster_boot(df, "FPro_6P_H", sB)
     res = pd.DataFrame({"diff_A_6P_original": rows[("FPro_6P", "A_current")],
                         "diff_B_6P_harmonised": rows[("FPro_6P_H", "B_no_unclassified")],
@@ -173,7 +191,9 @@ def main(drive=DRIVE):
     # ---- 4) additive threshold matrix (Türkiye) ----
     try:
         from ingredients_analysis import PARQUET, WELL, as_list, extract
-        ing = extract(df, PARQUET)
+        import ingredients_analysis as ia
+        ia.DUCK_MEMORY = "3GB"
+        ing = extract(df, PARQUET, cache=os.path.join(drive, "fpro_ulke", "off_ingredients_v2.parquet"))
         t = df[df.country == TR].merge(ing, on="code", how="left")
         t["additives_n"] = pd.to_numeric(t.additives_n, errors="coerce")
         t = t[pd.to_numeric(t.ingredients_n, errors="coerce") > 0]
@@ -196,7 +216,7 @@ def main(drive=DRIVE):
         fc.to_csv(os.path.join(out, "additive_functional_classes.csv"))
     except Exception as e:   # ingredient extraction needs the OFF dump; report and continue
         print("Additive part skipped:", repr(e))
-    print(f"\nOutputs -> {out}")
+    print(f"\nOutputs -> {out}\nBITTI / DONE")
 
 
 if __name__ == "__main__":

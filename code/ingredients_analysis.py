@@ -26,6 +26,7 @@ MIN_ING = 20        # bir malzemenin aga girmesi icin en az urun
 MIN_CO = 8          # bir kenar icin en az birlikte gorulme
 MIN_NPMI = 0.25
 MIN_N = 30
+DUCK_MEMORY = "3GB"  # Colab RAM korumasi
 WELL = 0.8         # listenin en az bu kadari OFF sozlugunde taniniyorsa 'iyi taninan'
 
 
@@ -37,6 +38,7 @@ def extract(df, parquet_path, cache="off_ingredients_v2.parquet"):
         parquet_path = hf_hub_download("openfoodfacts/product-database", "food.parquet",
                                        repo_type="dataset", local_dir=os.path.dirname(parquet_path))
     con = duckdb.connect()
+    con.execute(f"SET memory_limit='{DUCK_MEMORY}'; SET threads=2; SET preserve_insertion_order=false")
     con.register("codes", df[["code"]].drop_duplicates())
     out = con.execute(f"""
         SELECT code, additives_n, ingredients_n, additives_tags, ingredients_original_tags AS ingredients_tags
