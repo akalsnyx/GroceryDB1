@@ -31,13 +31,14 @@ import numpy as np
 import pandas as pd
 
 import turkish_grocerydb as tg
-from revision_carb import P6H, P7H, add_available_carb_log, add_available_carb_raw, train_models
+from revision_carb import P6H, add_available_carb_log, add_available_carb_raw
 from robustness import MIN_STRATUM
 
 DRIVE = "/content/drive/MyDrive"
 TR, US = "Türkiye", "ABD"
 ORDER = [TR, "Almanya", "Fransa", "İspanya", "İtalya", "Birleşik Krallık", US]
 N_BOOT = 1000
+N_TREES = 500
 NOGROUP = "(grup yok) / (alt grup yok)"
 
 
@@ -102,21 +103,35 @@ def main(drive=DRIVE):
     df["stratum_sub"] = df.food_group + " / " + df.food_subgroup
 
     # ---- 1) harmonised scores ----
+    # Colab has ~12 GB RAM: two five-forest ensembles of 500 trees, kept in memory only (no pickles).
+    # Both the original and the harmonised six-nutrient models are retrained here with the same
+    # settings, so the comparison between them is internally consistent.
+    from imblearn.over_sampling import SMOTE
+    from sklearn.ensemble import RandomForestClassifier
+    from sklearn.model_selection import StratifiedKFold
+    import gc
+
+    def fit(train, cols):
+        X, y = SMOTE(random_state=42).fit_resample(train[cols].values, train.novaclass.astype(int).values)
+        ms = []
+        for k, (tr, _) in enumerate(StratifiedKFold(5, shuffle=True, random_state=42).split(X, y), 1):
+            ms.append(RandomForestClassifier(n_estimators=N_TREES, max_features="sqrt", max_depth=260,
+                                             random_state=42, n_jobs=-1).fit(X[tr], y[tr]))
+            print(f"  {len(cols)} nutrients, forest {k}/5", flush=True)
+        return ms
+
     train = add_available_carb_log(pd.read_csv(tg.TRAINING_CSV))
-    mh = {"6P": train_models(train, P6H, "models_6P-H.pkl"), "7P": train_models(train, P7H, "models_7P-H.pkl")}
-    df["FPro_H"] = df.FPro
     eu = df.country != US
-    for panel, cols in [("7P", P7H), ("6P", P6H)]:
-        m = eu & (df.panel == panel)
-        if m.any():
-            x = add_available_carb_raw(df[m].copy(), "EU")
-            df.loc[m, "FPro_H"] = tg.compute_fpro(x, mh[panel], cols).FPro.values
-    # main comparison in the paper uses the six-nutrient model for every product
-    m6 = tg.train_fpro_model(tg.P6, "fpro_models_6P.pkl")
+    print("Training the original six-nutrient model...", flush=True)
+    m6 = fit(train, tg.P6)
     df["FPro_6P"] = tg.compute_fpro(df, m6, tg.P6).FPro.values
+    del m6; gc.collect()
+    print("Training the harmonised six-nutrient model...", flush=True)
+    m6h = fit(train, P6H)
     df["FPro_6P_H"] = df.FPro_6P
     x = add_available_carb_raw(df[eu].copy(), "EU")
-    df.loc[eu, "FPro_6P_H"] = tg.compute_fpro(x, mh["6P"], P6H).FPro.values
+    df.loc[eu, "FPro_6P_H"] = tg.compute_fpro(x, m6h, P6H).FPro.values
+    del m6h, x; gc.collect()
     shift = (df.FPro_6P_H - df.FPro_6P).groupby(df.country).agg(["mean", lambda s: s.abs().mean()]).reindex(ORDER)
     shift.columns = ["mean_shift", "mean_abs_shift"]
     print("Shift from harmonisation by country (US unchanged by design):\n", shift.round(4).to_string())
@@ -130,7 +145,7 @@ def main(drive=DRIVE):
           f"no-group share of Türkiye in A: {100 * (tr.stratum_sub == NOGROUP).mean():.0f}%; B = {len(sB)} "
           f"(coverage {100 * tr.stratum_sub.isin(sB).mean():.0f}%)")
     rows = {}
-    for val in ["FPro_6P", "FPro_6P_H", "FPro", "FPro_H"]:
+    for val in ["FPro_6P", "FPro_6P_H", "FPro"]:
         for lab, strata, w in [("A_current", sA, "TR"), ("B_no_unclassified", sB, "TR"),
                                ("D_pooled_weights", sB, "pooled"), ("E_equal_weights", sB, "equal")]:
             s = std_means(df, val, strata, w)
@@ -165,12 +180,12 @@ def main(drive=DRIVE):
         tags = t.ingredients_tags.map(as_list)
         t["well"] = tags.map(lambda x: np.mean([i.startswith("en:") for i in x]) if len(x) else np.nan) >= WELL
         for label, sub in [("all_lists", t), ("well_recognised", t[t.well])]:
-            mat = pd.DataFrame({f">= {k} additives": [((sub.FPro_H < c) & (sub.additives_n >= k)).sum() for c in (0.3, 0.4, 0.5, 0.6)]
+            mat = pd.DataFrame({f">= {k} additives": [((sub.FPro_6P_H < c) & (sub.additives_n >= k)).sum() for c in (0.3, 0.4, 0.5, 0.6)]
                                 for k in (1, 2, 3, 4)}, index=[f"FPro < {c}" for c in (0.3, 0.4, 0.5, 0.6)])
             mat.loc["n products"] = len(sub)
             print(f"\nAdditive threshold matrix, Türkiye, {label} (harmonised scores):\n", mat.to_string())
             mat.to_csv(os.path.join(out, f"additive_threshold_matrix_{label}.csv"))
-        low = t[(t.FPro_H < 0.5) & (t.additives_n >= 3)]
+        low = t[(t.FPro_6P_H < 0.5) & (t.additives_n >= 3)]
         cls = Counter(functional_class(a) for tags in low.additives_tags for a in set(as_list(tags)))
         ref = Counter(functional_class(a) for tags in t.additives_tags for a in set(as_list(tags)))
         fc = pd.DataFrame({"low_score_many_additives_products": pd.Series(cls), "all_products": pd.Series(ref)}).fillna(0).astype(int)
