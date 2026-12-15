@@ -4,7 +4,8 @@ Reviewer comments on the country comparison and the additive analysis (run in Co
 
 1. Carbohydrate harmonisation: EU/Turkish products scored with models trained on available
    carbohydrate (6P-H/7P-H); US products scored with the original models (total carbohydrate),
-   so each label definition meets a model trained on the same definition.
+   so each label definition meets a model trained on the same definition. As in the paper, the
+   main comparison uses the six-nutrient model for every product (FPro_6P / FPro_6P_H).
 2. Standardisation scenarios:
      A  current: Türkiye weights over common sub-group strata, products without a food group as one stratum
      B  products without a food group excluded
@@ -110,7 +111,13 @@ def main(drive=DRIVE):
         if m.any():
             x = add_available_carb_raw(df[m].copy(), "EU")
             df.loc[m, "FPro_H"] = tg.compute_fpro(x, mh[panel], cols).FPro.values
-    shift = (df.FPro_H - df.FPro).groupby(df.country).agg(["mean", lambda s: s.abs().mean()]).reindex(ORDER)
+    # main comparison in the paper uses the six-nutrient model for every product
+    m6 = tg.train_fpro_model(tg.P6, "fpro_models_6P.pkl")
+    df["FPro_6P"] = tg.compute_fpro(df, m6, tg.P6).FPro.values
+    df["FPro_6P_H"] = df.FPro_6P
+    x = add_available_carb_raw(df[eu].copy(), "EU")
+    df.loc[eu, "FPro_6P_H"] = tg.compute_fpro(x, mh["6P"], P6H).FPro.values
+    shift = (df.FPro_6P_H - df.FPro_6P).groupby(df.country).agg(["mean", lambda s: s.abs().mean()]).reindex(ORDER)
     shift.columns = ["mean_shift", "mean_abs_shift"]
     print("Shift from harmonisation by country (US unchanged by design):\n", shift.round(4).to_string())
     shift.round(4).to_csv(os.path.join(out, "harmonisation_shift_by_country.csv"))
@@ -123,7 +130,7 @@ def main(drive=DRIVE):
           f"no-group share of Türkiye in A: {100 * (tr.stratum_sub == NOGROUP).mean():.0f}%; B = {len(sB)} "
           f"(coverage {100 * tr.stratum_sub.isin(sB).mean():.0f}%)")
     rows = {}
-    for val in ["FPro", "FPro_H"]:
+    for val in ["FPro_6P", "FPro_6P_H", "FPro", "FPro_H"]:
         for lab, strata, w in [("A_current", sA, "TR"), ("B_no_unclassified", sB, "TR"),
                                ("D_pooled_weights", sB, "pooled"), ("E_equal_weights", sB, "equal")]:
             s = std_means(df, val, strata, w)
@@ -138,13 +145,14 @@ def main(drive=DRIVE):
     sh = df.assign(shared=df.code.isin(shared)).groupby("country").shared.mean().reindex(ORDER)
     print("\nShare of products whose barcode is also sampled in another country:\n", (100 * sh).round(1).to_string())
     alone = df[~df.code.isin(shared)]
-    s_no = std_means(alone, "FPro_H", common(alone, "stratum_sub", (NOGROUP,)))
-    ci = cluster_boot(df, "FPro_H", sB)
-    res = pd.DataFrame({"diff_B_harmonised": rows[("FPro_H", "B_no_unclassified")],
+    s_no = std_means(alone, "FPro_6P_H", common(alone, "stratum_sub", (NOGROUP,)))
+    ci = cluster_boot(df, "FPro_6P_H", sB)
+    res = pd.DataFrame({"diff_A_6P_original": rows[("FPro_6P", "A_current")],
+                        "diff_B_6P_harmonised": rows[("FPro_6P_H", "B_no_unclassified")],
                         "diff_without_shared_barcodes": s_no - s_no[TR],
                         "cluster_boot_low": ci.low, "cluster_boot_high": ci.high,
                         "shared_barcode_share_%": 100 * sh}).reindex(ORDER)
-    print("\nMain revised comparison (harmonised carbohydrate, no unclassified stratum):\n", res.round(3).to_string())
+    print("\nMain revised comparison (6P, harmonised carbohydrate, no unclassified stratum):\n", res.round(3).to_string())
     res.round(4).to_csv(os.path.join(out, "country_main_revised.csv"))
 
     # ---- 4) additive threshold matrix (Türkiye) ----
