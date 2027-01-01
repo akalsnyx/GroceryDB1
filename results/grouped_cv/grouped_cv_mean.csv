@@ -1,0 +1,7 @@
+grouping,panel,accuracy,balanced_accuracy,macro_F1,AUC_NOVA1,AUC_NOVA2,AUC_NOVA3,AUC_NOVA4,share_test_records_with_profile_in_training
+description,12P,0.9322,0.9024,0.9027,0.9918,0.9892,0.9854,0.9872,0.1177
+description,6P,0.9098,0.8808,0.8733,0.9851,0.9842,0.973,0.9799,0.3069
+description,7P,0.919,0.8904,0.8817,0.9878,0.9831,0.9782,0.9831,0.3053
+description_and_profile,12P,0.9005,0.8225,0.8385,0.9853,0.9806,0.9747,0.981,0.0
+description_and_profile,6P,0.8647,0.7836,0.7931,0.9701,0.9622,0.9488,0.9679,0.0
+description_and_profile,7P,0.8773,0.7935,0.8036,0.9753,0.9611,0.9599,0.9728,0.0

@@ -1,0 +1,2 @@
+n,model_accuracy,always_NOVA4_accuracy,only_model_correct,only_rule_correct,difference,ci95_low,ci95_high,exact_p
+1373,0.6672,0.6431,216,183,0.024,-0.0045,0.0525,0.109

@@ -29,6 +29,16 @@ The offering of grocery stores is a strong driver of consumer decisions. While h
 - [NHANES_2003_2018_FoodSource_Consumed.csv](https://drive.google.com/file/d/1MDJtbm5nnY2DPz_Q5ijhrusZ5lSlu9Dl/view?usp=drive_link) &rarr; This file provides the source of food consumed by NHANES participants, capturing the variables DR1FS and DR2FS that corresponds to \Where did
 you get (this/most of the ingredients for this)?", found at [NHANES](https://wwwn.cdc.gov/nchs/nhanes/search/datapage.aspx?Component=Dietary&CycleBeginYear=2017).
 
+# FoodProX on reduced label panels
+
+This repository also holds the code and derived tables of the manuscript *Good for Categories, Unreliable for Products: FoodProX on Six-Nutrient Labels* (F. Ş. Akal İlkhan). The scripts for the submitted revision are
+
+- code/revision_grouped_cv.py &rarr; Cross-validation grouped by food description and nutrient profile, and the exact McNemar test. Output in results/grouped_cv/.
+
+- code/revision_controls.py &rarr; Agreement with the re-implemented twelve-nutrient model, random groups and equal samples per category, and single nutrients added to the six-nutrient panel (Tables S7 to S9). Output in results/controls/.
+
+Both scripts print their arguments when they are run without any. The other revision_* scripts and their outputs are in code/ and results/revision/.
+
 # GroceryDB on MongoDB
 MongoDB is a NoSQL database that uses a JSON-like format for data storage. 
 All the data scraped from Target, Walmart, and Whole Foods are available on our MongoDB server.

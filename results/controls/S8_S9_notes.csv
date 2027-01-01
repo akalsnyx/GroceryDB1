@@ -1,0 +1,8 @@
+quantity,value
+size_vs_abs_median_diff_rho,-0.0991
+size_vs_abs_median_diff_p,0.4892
+within_category_spearman_median,0.7797
+within_category_spearman_min,0.4018
+within_category_spearman_max,0.9386
+between_category_variance_share,0.569
+iron_gain_without_breakfast_cereals,0.0169
